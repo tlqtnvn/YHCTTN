@@ -130,7 +130,7 @@
 
         <div id="search-results" class="results-list hidden"></div>
 
-        <div id="facility-panel" class="facility-grid">
+        <div id="facility-panel" class="facility-grid hidden">
           <button class="facility-btn" data-cat="admin">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/></svg>
             <span>Tòa Nhà</span>
@@ -204,12 +204,16 @@
           <span style="font-size:11.5px; color:#64748b; font-weight:600;">Đi tới:</span>
           <select id="dir-to"></select>
         </div>
+        <button id="btn-gps-to-hosp" style="width:100%; margin:6px 0 8px; padding:8px 12px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></svg>
+          <span>Chỉ đường từ vị trí của tôi tới Bệnh viện</span>
+        </button>
         <div id="dir-summary" class="meta-box" style="background:#f0f9ff; border-color:#bae6fd;"></div>
         <div id="dir-steps" style="margin-top:8px; max-height:190px; overflow-y:auto;"></div>
       </div>
     </div>
     <button id="btn-toggle-facilities" class="collapse-tab" title="Thu gọn / Mở rộng">
-      <svg id="collapse-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="m18 15-6-6-6 6"/></svg>
+      <svg id="collapse-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" style="transform:rotate(180deg);"><path d="m18 15-6-6-6 6"/></svg>
     </button>
   </div>
 
@@ -433,7 +437,7 @@
     });
     btnClearSearch.addEventListener("click", () => { searchInput.value = ""; btnClearSearch.classList.add("hidden"); searchResultsEl.classList.add("hidden"); });
 
-    let facCollapsed = false;
+    let facCollapsed = true;
     document.getElementById("btn-toggle-facilities").addEventListener("click", () => {
       facCollapsed = !facCollapsed;
       facilityPanel.classList.toggle("hidden", facCollapsed);
@@ -521,38 +525,32 @@
       return BUILDINGS.find((x) => x.code === val) || null;
     }
 
-    function computeAndDrawRoute() {
-      if ((dirFrom.value === "__GPS__" || dirTo.value === "__GPS__") && !currentGpsLngLat) {
-        startGpsTracking(() => computeAndDrawRoute());
-        return;
-      }
-      const fromB = resolveRouteEndpoint(dirFrom.value);
-      const toB = resolveRouteEndpoint(dirTo.value);
-      if (!fromB || !toB) return;
-
+    function dijkstraCampus(startNode, endNode) {
       const adj = {}; Object.keys(GRAPH_NODES).forEach((k) => (adj[k] = []));
       GRAPH_EDGES.forEach(([u, v]) => {
         const d = haversineM(GRAPH_NODES[u], GRAPH_NODES[v]);
         adj[u].push([v, d]); adj[v].push([u, d]);
       });
-
-      const start = fromB.road, end = toB.road;
       const dist = {}, prev = {}, pq = new Set(Object.keys(GRAPH_NODES));
-      pq.forEach((k) => (dist[k] = Infinity)); dist[start] = 0;
+      pq.forEach((k) => (dist[k] = Infinity)); dist[startNode] = 0;
       while (pq.size) {
         let u = null; pq.forEach((k) => { if (u === null || dist[k] < dist[u]) u = k; });
-        if (u === null || u === end || dist[u] === Infinity) break;
+        if (u === null || u === endNode || dist[u] === Infinity) break;
         pq.delete(u);
         adj[u].forEach(([v, w]) => { if (pq.has(v) && dist[u] + w < dist[v]) { dist[v] = dist[u] + w; prev[v] = u; } });
       }
-      const pathNodes = []; let cur = end;
+      const pathNodes = []; let cur = endNode;
       while (cur) { pathNodes.unshift(cur); cur = prev[cur]; }
-      const coords = [fromB.lnglat, ...pathNodes.map((n) => GRAPH_NODES[n]), toB.lnglat];
+      return pathNodes.map((n) => GRAPH_NODES[n]);
+    }
 
+    function renderRouteOnMap(coords, fromB, toB, externalDurSec = null, gmapsUrl = null) {
       let totalM = 0;
       for (let i = 1; i < coords.length; i++) totalM += haversineM(coords[i - 1], coords[i]);
       totalM = Math.round(totalM);
-      const walkMin = Math.max(1, Math.round(totalM / 65));
+      const distStr = totalM >= 1000 ? `${(totalM / 1000).toFixed(2)} km` : `${totalM} m`;
+      const timeMin = externalDurSec !== null ? Math.max(1, Math.round(externalDurSec / 60)) : Math.max(1, Math.round(totalM / 65));
+      const timeLabel = externalDurSec !== null ? `Khoảng ${timeMin} phút di chuyển` : `Khoảng ${timeMin} phút đi bộ`;
 
       if (map.getSource("route")) {
         map.getSource("route").setData({ type: "Feature", geometry: { type: "LineString", coordinates: coords } });
@@ -568,12 +566,54 @@
 
       document.getElementById("dir-summary").innerHTML = `
         <div style="font-weight:700; color:#0f172a;">Đi tới: ${toB.name}</div>
-        <div style="color:#0369a1; font-weight:800; margin-top:2px;">${totalM} m — Khoảng ${walkMin} phút đi bộ</div>`;
+        <div style="color:#0369a1; font-weight:800; margin-top:2px;">${distStr} — ${timeLabel}</div>`;
+      const gmapsBtn = gmapsUrl ? `<a href="${gmapsUrl}" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;gap:6px;margin-top:8px;width:100%;padding:7px 10px;border-radius:8px;background:#16a34a;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">Mở dẫn đường trên Google Maps ↗</a>` : "";
       document.getElementById("dir-steps").innerHTML = `
         <div class="meta-box" style="margin-top:6px;"><b>1. Xuất phát:</b> ${fromB.name}</div>
-        <div class="meta-box" style="margin-top:6px;"><b>2. Di chuyển:</b> Theo tuyến đường màu xanh dương (${totalM} m)</div>
-        <div class="meta-box" style="margin-top:6px;"><b>3. Điểm đến:</b> ${toB.name}</div>`;
+        <div class="meta-box" style="margin-top:6px;"><b>2. Di chuyển:</b> Theo tuyến đường màu xanh dương (${distStr})</div>
+        <div class="meta-box" style="margin-top:6px;"><b>3. Điểm đến:</b> ${toB.name}</div>${gmapsBtn}`;
     }
+
+    async function computeAndDrawRoute() {
+      if ((dirFrom.value === "__GPS__" || dirTo.value === "__GPS__") && !currentGpsLngLat) {
+        startGpsTracking(() => computeAndDrawRoute());
+        return;
+      }
+      const fromB = resolveRouteEndpoint(dirFrom.value);
+      const toB = resolveRouteEndpoint(dirTo.value);
+      if (!fromB || !toB) return;
+
+      const gateCenter = GRAPH_NODES["n_gate_main"];
+      const gpsOutside = (dirFrom.value === "__GPS__" && haversineM(fromB.lnglat, gateCenter) > 180) ||
+                         (dirTo.value === "__GPS__" && haversineM(toB.lnglat, gateCenter) > 180);
+
+      if (gpsOutside) {
+        const gmapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${fromB.lnglat[1]},${fromB.lnglat[0]}&destination=${toB.lnglat[1]},${toB.lnglat[0]}`;
+        document.getElementById("dir-summary").innerHTML = `<div style="color:#0369a1; font-weight:700;">Đang tìm đường từ vị trí của bạn tới Bệnh viện...</div>`;
+        try {
+          const url = `https://router.project-osrm.org/route/v1/driving/${fromB.lnglat[0]},${fromB.lnglat[1]};${toB.lnglat[0]},${toB.lnglat[1]}?overview=full&geometries=geojson`;
+          const res = await fetch(url);
+          const data = await res.json();
+          if (data.code === "Ok" && data.routes && data.routes.length) {
+            const r = data.routes[0];
+            const streetCoords = r.geometry.coordinates;
+            renderRouteOnMap([fromB.lnglat, ...streetCoords, toB.lnglat], fromB, toB, r.duration, gmapsUrl);
+            return;
+          }
+        } catch (err) { /* fallback below */ }
+        renderRouteOnMap([fromB.lnglat, gateCenter, toB.lnglat], fromB, toB, null, gmapsUrl);
+        return;
+      }
+
+      const campusPts = dijkstraCampus(fromB.road, toB.road);
+      renderRouteOnMap([fromB.lnglat, ...campusPts, toB.lnglat], fromB, toB);
+    }
+
+    document.getElementById("btn-gps-to-hosp").addEventListener("click", () => {
+      dirFrom.value = "__GPS__";
+      if (dirTo.value === "__GPS__") dirTo.value = "16";
+      computeAndDrawRoute();
+    });
 
     document.getElementById("btn-open-dir").addEventListener("click", () => { showPanelView("directions"); computeAndDrawRoute(); });
     document.getElementById("btn-dir-back").addEventListener("click", () => {
